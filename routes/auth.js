@@ -1,42 +1,71 @@
-"use strict";
+'use strict';
 
-var auth = require('express').Router();
-var oauthServer = require('express-oauth-server');
-var oauthModel = require('../oauthmodel');
+const { randomBytes } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { Router } = require('express');
+const { rateLimit } = require('express-rate-limit');
+const OAuth = require('@node-oauth/oauth2-server');
 
-var config = require('../config.json');
+const page = readFileSync(join(__dirname, '../views/authorize.html'), 'utf8');
 
-auth.oauth = new oauthServer({
-  model: new oauthModel()
-});
+function request(req, body = req.body) {
+    return new OAuth.Request({ headers: req.headers, method: req.method, query: req.query, body });
+}
 
-auth.post('/auth', auth.oauth.token());
+module.exports = function authRoutes(model, config) {
+    const router = Router();
+    const oauth = new OAuth({ model, allowBearerTokensInQueryString: false });
+    router.use('/auth', rateLimit({ windowMs: 60000, limit: 30, skipSuccessfulRequests: true }));
 
-auth.get('/auth/authorize', function(req, res) {
-  res.render('authorize', {
-    clientId: req.query.client_id,
-    redirectUri: req.query.redirect_uri
-  });
-});
-
-auth.post('/auth/authorize', function(req, res, next) {
-  if (req.body.username !== config.oauth.username || req.body.password !== config.oauth.password) {
-    return res.render('authorize', {
-      clientId: req.body.client_id,
-      redirectUri: req.body.redirect_uri,
-      invalidUser: true
+    router.post('/auth', async (req, res) => {
+        const response = new OAuth.Response();
+        await oauth.token(request(req), response);
+        res.set(response.headers).status(response.status).json(response.body);
     });
-  }
-  next();
-}, auth.oauth.authorize({
-  authenticateHandler: {
-    handle: function(data) {
-      return { username: config.oauth.username };
-    }
-  },
-  allowEmptyState: true
-}));
 
-auth.use(auth.oauth.authenticate());
+    router.route('/auth/authorize')
+        .all((req, res, next) => {
+            const query = req.query;
+            if (query.client_id !== config.clientId || query.response_type !== 'code' ||
+                !config.redirectUris.includes(query.redirect_uri) ||
+                typeof query.state !== 'string' || !query.state ||
+                (query.code_challenge && query.code_challenge_method !== 'S256')) {
+                return res.status(400).json({ error: 'invalid_request' });
+            }
+            next();
+        })
+        .get((req, res) => {
+            const csrf = randomBytes(32).toString('hex');
+            res.cookie('tivo_csrf', csrf, {
+                httpOnly: true, secure: req.secure, sameSite: 'strict',
+                path: '/auth/authorize', maxAge: 300000
+            });
+            res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'");
+            res.type('html').send(page.replace('{{csrf}}', csrf));
+        })
+        .post(async (req, res) => {
+            const { csrf, username, password } = req.body || {};
+            if (typeof csrf !== 'string' || !/^[a-f0-9]{64}$/.test(csrf) ||
+                !req.get('cookie')?.split(/;\s*/).includes('tivo_csrf=' + csrf)) {
+                return res.sendStatus(403);
+            }
+            const user = model.getUser(username, password);
+            if (!user) return res.sendStatus(401);
+            const response = new OAuth.Response();
+            await oauth.authorize(request(req, {}), response, {
+                authenticateHandler: { handle: () => user }
+            });
+            res.clearCookie('tivo_csrf', { path: '/auth/authorize' });
+            res.set(response.headers).status(response.status).end();
+        });
 
-module.exports = auth;
+    router.use(async (req, res, next) => {
+        if (!req.get('authorization')) {
+            return res.set('WWW-Authenticate', 'Bearer').status(401).json({ error: 'invalid_token' });
+        }
+        await oauth.authenticate(request(req), new OAuth.Response());
+        next();
+    });
+    return router;
+};

@@ -61,3 +61,4 @@ config.json
 cert.pem
 key.pem
 oauth.sqlite
+grants.sqlite*

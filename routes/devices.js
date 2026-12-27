@@ -1,90 +1,51 @@
-"use strict";
+'use strict';
 
-var devices = require('express').Router();
-var results = require('../results');
-var tivo = require('node-tivo');
+const { Router } = require('express');
+const { Device } = require('node-tivo');
+const { success, failure } = require('../results');
 
-var config = require('../config.json');
-config.tivosById = {};
-config.tivos.forEach(function(tivo, index) {
-  tivo.id = Buffer.from(index + ":" + tivo.name).toString('base64');
-  config.tivosById[tivo.id] = tivo;
-});
-
-devices.param('deviceId', function(req, res, next, value) {
-  var device = config.tivosById[value];
-  if (typeof device === 'undefined') {
-    res.status(404).json(results.failure("Failed to find device."));
-    return;
-  }
-  req.device = device;
-  next();
-});
-
-devices.get('/device/list', function(req, res) {
-  res.json(config.tivos);
-});
-
-function sendCommandsToDevice(device, commands, callback) {
-  tivo.sendCommands({ip: device.ip, port: device.port}, commands, callback);
-}
-
-function deviceIsOn(device, callback) {
-  sendCommandsToDevice(device, [], function(responses) {
-    callback(responses.length > 0);
-  });
-}
-
-devices.get('/device/:deviceId/state', function(req, res) {
-  var device = req.device;
-  deviceIsOn(device, function(on) {
-    res.json({ state: on });
-  });
-});
-
-devices.post('/device/:deviceId/state', function(req, res) {
-  var device = req.device;
-  var newState = req.body.state ? true : false;
-  deviceIsOn(device, function(on) {
-    if (on === newState) {
-      res.json(results.success());
-      return;
-    }
-
-    var commands = null;
-    if (on) {
-        commands = ['IRCODE STANDBY'];
-    } else {
-        commands = ['IRCODE STANDBY', 'IRCODE STANDBY'];
-    }
-    sendCommandsToDevice(device, commands, function(responses) {
-      res.json(results.success());
+module.exports = function deviceRoutes(tivos) {
+    const router = Router();
+    const list = tivos.map(({ name, ip, port = 31339 }, index) => ({
+        name, ip, port, id: Buffer.from(index + ':' + name).toString('base64')
+    }));
+    const devices = new Map(list.map(({ id }, index) => [id, new Device(tivos[index])]));
+    router.get(['/devices', '/device/list'], (req, res) => res.json(list));
+    router.param('deviceId', (req, res, next, id) => {
+        req.device = devices.get(id);
+        if (!req.device) return res.status(404).json(failure('Device not found'));
+        next();
     });
-  });
-});
 
-devices.get('/device/:deviceId/channel', function(req, res) {
-  var device = req.device;
-  sendCommandsToDevice(device, [], function(responses) {
-    var lastResponse = responses.pop();
-    if (typeof lastResponse === 'undefined') {
-      res.status(404).json(results.failure("Failed to obtain channel."));
-      return;
-    }
-    res.json({ channel: lastResponse.channel });
-  });
-});
+    router.route('/device/:deviceId/state')
+        .get(async (req, res) => res.json({ state: await req.device.power() }))
+        .post(async (req, res) => {
+            const state = req.body?.state;
+            if (![true, false, 'true', 'false', 0, 1, '0', '1'].includes(state)) {
+                return res.status(400).json(failure('Invalid state'));
+            }
+            await req.device.setPower([true, 'true', 1, '1'].includes(state));
+            res.json(success());
+        });
 
-devices.post('/device/:deviceId/channel', function(req, res) {
-  var device = req.device;
-  var channel = req.body.channel;
-  if (typeof channel === 'undefined') {
-    res.status(401).json(results.failure("Invalid channel."));
-  }
+    router.route('/device/:deviceId/channel')
+        .get(async (req, res) => {
+            const channel = await req.device.channel();
+            if (!channel) return res.status(404).json(failure('No current channel'));
+            res.json({ channel });
+        })
+        .post(async (req, res) => {
+            const channel = req.body?.channel;
+            if (!['number', 'string'].includes(typeof channel) || !/^\d{1,5}$/.test(channel)) {
+                return res.status(400).json(failure('Invalid channel'));
+            }
+            await req.device.tune(channel);
+            res.json(success());
+        });
 
-  sendCommandsToDevice(device, ["SETCH " + channel], function(responses) {
-    res.json(results.success());
-  });
-});
-
-module.exports = devices;
+    router.use((error, req, res, next) => {
+        if (error.status === 400) return next(error);
+        res.status(502).json(failure('TiVo request failed'));
+    });
+    return router;
+};

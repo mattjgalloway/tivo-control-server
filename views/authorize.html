@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Authorize TiVo control</title>
+<h1>Authorize TiVo control</h1>
+<p>Allow the configured client to read and change power and channels on your TiVo boxes.</p>
+<form method="post">
+  <input type="hidden" name="csrf" value="{{csrf}}">
+  <label>Username <input name="username" autocomplete="username" required></label>
+  <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+  <button type="submit">Sign in and authorize</button>
+</form>
+</html>
