@@ -135,3 +135,38 @@ test('sample configuration parses and refuses placeholder credentials', () => {
     const example = require('../example-config.json');
     assert.throws(() => createApp(example, ':memory:'), /credentials/);
 });
+
+test('unavailable DVR returns a gateway error without exposing connection details', async t => {
+    const { box, token, api } = await setup(t);
+    const { access_token } = await (await token(credentials)).json();
+    await box.close();
+    const id = Buffer.from('0:TV').toString('base64');
+    const response = await api(access_token, '/device/' + id + '/state');
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { result: 'failure', error: 'TiVo request failed' });
+});
+
+test('reject wrong client credentials and prevent reuse after configuration changes', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'tivo-rotate-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const database = join(dir, 'test.sqlite');
+    const { token } = await setup(t, { database });
+    const bad = await token({ ...credentials, client_secret: 'wrong' });
+    assert.ok([400, 401].includes(bad.status));
+    const { access_token } = await (await token(credentials)).json();
+    assert.ok(access_token);
+    const changed = await setup(t, { database, oauth: { password: 'new-test-password' } });
+    assert.equal((await changed.api(access_token, '/devices')).status, 401);
+});
+
+test('reject malformed JSON and non-local cleartext redirects', async t => {
+    const { call } = await setup(t);
+    const response = await call('/auth', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: '{'
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), { error: 'invalid_request' });
+    assert.throws(() => createApp({
+        oauth: { ...oauth, redirectUris: ['http://other.example/auth'] }, tivos: []
+    }, ':memory:'), /HTTPS/);
+});
