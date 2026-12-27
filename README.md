@@ -48,3 +48,7 @@ URL-encode each ID as a path segment. IDs depend on the configured device order 
 ## Development
 
 Run `npm test` and `npm audit`. Tests use temporary databases, local HTTP and the node-tivo simulator. To try it manually, run `node node_modules/node-tivo/test/simulator.js` separately and set the DVR address to `127.0.0.1`. Verify power, standby and channel timing on hardware before relying on automation.
+
+## Release checks
+
+Run the Test workflow manually on GitHub or push a version tag starting with `v`. After all test jobs succeed, the workflow attaches an npm archive to the run. Publication is a separate step.
