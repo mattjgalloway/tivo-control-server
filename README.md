@@ -1,6 +1,19 @@
 # TiVo control server
 
+[![Test](https://github.com/mattjgalloway/tivo-control-server/actions/workflows/test.yml/badge.svg)](https://github.com/mattjgalloway/tivo-control-server/actions/workflows/test.yml) · [MIT license](LICENSE)
+
 Run an authenticated HTTP API for TiVo DVRs on your own network. This server is independent of Homebridge. It uses Node.js 22.13+ (including built-in SQLite) and a pinned revision of node-tivo.
+
+## Try the server without a TiVo
+
+```sh
+git clone https://github.com/mattjgalloway/tivo-control-server.git
+cd tivo-control-server
+npm ci
+npm test
+```
+
+The tests launch a temporary authenticated server and a [simulated TiVo](https://github.com/mattjgalloway/node-tivo#simulator) on loopback. No account or real device settings are required. For an interactive session, start `node node_modules/node-tivo/test/simulator.js` in another terminal and configure the box at `127.0.0.1:31339`.
 
 ## Setup
 
@@ -11,10 +24,12 @@ Run an authenticated HTTP API for TiVo DVRs on your own network. This server is 
 5. To listen outside loopback, set `host` to a trusted LAN address and add the following top-level TLS configuration. Use paths relative to the working directory or absolute paths. Only include a passphrase if the key is encrypted.
 
 ```json
-"ssl": {
-  "key": "key.pem",
-  "cert": "cert.pem",
-  "passphrase": "replace-me"
+{
+  "ssl": {
+    "key": "key.pem",
+    "cert": "cert.pem",
+    "passphrase": "replace-me"
+  }
 }
 ```
 
@@ -44,6 +59,29 @@ The legacy password grant is disabled by default. If a trusted older client stil
 | POST /device/:deviceId/channel | Send a numeric channel, e.g. `{"channel":"101"}` |
 
 URL-encode each ID as a path segment. IDs depend on the configured device order and name. Writes return `{"result":"success"}` after verification. Invalid input returns 400, unknown devices or missing channels return 404 and communication failures return 502. A connected but silent DVR is assumed to be in standby. Power transitions use a single toggle followed by another status check.
+
+## Example request
+
+Once your OAuth client has obtained an access token, load it into `TIVO_TOKEN` in your local shell. Keep it out of source control, shared logs and shell history. The following read-only example uses Node.js and the default loopback server.
+
+```js
+async function readChannel() {
+    const base = 'http://127.0.0.1:3000';
+    const headers = { Authorization: 'Bearer ' + process.env.TIVO_TOKEN };
+    async function get(path) {
+        const response = await fetch(base + path, { headers });
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        return response.json();
+    }
+    const [box] = await get('/devices');
+    if (!box) throw new Error('No DVR configured');
+    const device = '/device/' + encodeURIComponent(box.id);
+    console.log(box.name, await get(device + '/channel'));
+}
+readChannel().catch(console.error);
+```
+
+A fresh simulator returns channel `101`. If you see 401, refresh the token or sign in again. If you see 502, check the configured address, network control setting and whether another remote is connected.
 
 ## Development
 
